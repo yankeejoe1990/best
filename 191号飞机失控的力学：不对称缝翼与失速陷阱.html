@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>失控的力学：AA191航班气动模拟</title>
+    
+    <!-- React & ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    
+    <!-- Babel for JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Tailwind Configuration for Custom Colors -->
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        'sci-black': '#000000',
+                        'sci-gray': '#333333',
+                        'sci-green': '#28a745',
+                        'sci-red': '#dc3545',
+                        'sci-blue': '#007bff',
+                    },
+                    fontFamily: {
+                        sans: ['Helvetica Neue', 'Arial', 'sans-serif'],
+                    }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        body { background-color: #FFFFFF; }
+        .slider-thumb::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 24px;
+            height: 24px;
+            background: #333;
+            cursor: pointer;
+            border-radius: 50%;
+            border: 2px solid white;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.2);
+        }
+        .slider-thumb::-moz-range-thumb {
+            width: 24px;
+            height: 24px;
+            background: #333;
+            cursor: pointer;
+            border-radius: 50%;
+            border: 2px solid white;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.2);
+        }
+        
+        /* 气流动画 */
+        @keyframes flow {
+            from { stroke-dashoffset: 20; }
+            to { stroke-dashoffset: 0; }
+        }
+        .airflow-line {
+            stroke-dasharray: 4, 4;
+            animation: flow 0.5s linear infinite;
+        }
+        .turbulence {
+            animation: flow 0.2s linear infinite;
+        }
+    </style>
+</head>
+<body class="h-screen w-screen overflow-hidden flex flex-col text-sci-gray">
+
+    <div id="root" class="h-full w-full"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo } = React;
+
+        // --- 辅助组件：SVG 箭头 ---
+        const Arrow = ({ x, y, rotation, color, label, size = 1, type = "normal" }) => (
+            <g transform={`translate(${x}, ${y}) rotate(${rotation})`}>
+                <line x1="0" y1="0" x2="0" y2={-50 * size} stroke={color} strokeWidth="4" markerEnd={`url(#arrowhead-${color})`} />
+                {label && (
+                    <text 
+                        x="10" 
+                        y={-25 * size} 
+                        fill={color} 
+                        fontSize="14" 
+                        fontWeight="bold"
+                        transform={`rotate(${-rotation})`} // 保持文字水平
+                    >
+                        {label}
+                    </text>
+                )}
+            </g>
+        );
+
+        // --- 核心应用组件 ---
+        const App = () => {
+            // 状态管理
+            const [sliderVal, setSliderVal] = useState(0);
+            
+            // --- 物理计算逻辑 ---
+            // 阶段定义: 
+            // 0-20: 正常爬升 (175kt -> 170kt)
+            // 20-40: 引擎脱落 (170kt -> 165kt)
+            // 40-70: 缝翼因液压失效回缩 (165kt -> 155kt)
+            // 70-90: 减速至V2，触发失速 (155kt -> 150kt)
+            // 90-100: 翻滚 (失控)
+            
+            const physics = useMemo(() => {
+                let speed = 175;
+                let engineLost = false;
+                let slatRetracted = false; // 左侧(观众视角右侧)缝翼
+                let stalled = false;
+                let rollAngle = 0;
+                
+                // 速度模拟
+                if (sliderVal <= 20) speed = 175 - (sliderVal / 20) * 5;
+                else if (sliderVal <= 70) speed = 170 - ((sliderVal - 20) / 50) * 15; // 减速到155
+                else speed = 155 - ((sliderVal - 70) / 30) * 10; // 减速到145
+                
+                // 事件触发
+                if (sliderVal > 20) engineLost = true;
+                
+                // 缝翼回缩过程 (模拟液压流失)
+                let slatExtension = 1.0;
+                if (sliderVal > 25 && sliderVal <= 60) {
+                    slatExtension = 1.0 - ((sliderVal - 25) / 35);
+                } else if (sliderVal > 60) {
+                    slatExtension = 0;
+                    slatRetracted = true;
+                }
+
+                // 失速判定: 缝翼收回后的失速速度约为159节
+                const stallSpeed = slatRetracted ? 159 : 120; // 正常构型失速速度低
+                if (speed < stallSpeed && slatRetracted) {
+                    stalled = true;
+                }
+
+                // 翻滚计算
+                if (sliderVal > 85 && stalled) {
+                    rollAngle = (sliderVal - 85) * 4; // 剧烈翻滚
+                }
+
+                return { speed, engineLost, slatExtension, slatRetracted, stalled, rollAngle };
+            }, [sliderVal]);
+
+            // --- 渲染部分 ---
+            return (
+                <div className="flex flex-col h-full relative">
+                    {/* 1. 顶部标题 */}
+                    <header className="p-6 text-center border-b border-gray-100 bg-white z-10">
+                        <h1 className="text-3xl font-bold text-sci-black tracking-tight">失控的力学：不对称缝翼与失速陷阱</h1>
+                        <p className="text-sm mt-2 text-gray-500">
+                            通过底部滑块，从飞机正前方视角，动态重现 AA191 航班从引擎脱落到姿态失控的关键气动变化过程。
+                        </p>
+                    </header>
+
+                    {/* 2. 中央舞台 (Canvas Area) */}
+                    <div className="flex-1 relative bg-white overflow-hidden flex items-center justify-center">
+                        
+                        {/* 致命警告框 (条件渲染) */}
+                        {physics.stalled && (
+                            <div className="absolute top-10 right-10 w-80 bg-sci-red text-white p-4 rounded shadow-lg z-20 animate-bounce">
+                                <h3 className="font-bold text-lg mb-1">⚠️ 致命矛盾</h3>
+                                <p className="text-sm leading-relaxed">
+                                    飞行员按手册减速至 V2 ({Math.round(physics.speed)}节)，但这已低于当前的左翼失速速度 (159节)！
+                                </p>
+                                <div className="mt-2 text-xs opacity-80 border-t border-white/30 pt-2">
+                                    因电气系统瘫痪，驾驶舱内失速警告失效，飞行员对此一无所知。
+                                </div>
+                            </div>
+                        )}
+
+                        <svg viewBox="0 0 800 500" className="w-full h-full max-w-5xl">
+                            <defs>
+                                <marker id="arrowhead-green" markerWidth="10" markerHeight="7" refX="0" refY="3.5" orient="auto">
+                                    <polygon points="0 0, 10 3.5, 0 7" fill="#28a745" />
+                                </marker>
+                                <marker id="arrowhead-red" markerWidth="10" markerHeight="7" refX="0" refY="3.5" orient="auto">
+                                    <polygon points="0 0, 10 3.5, 0 7" fill="#dc3545" />
+                                </marker>
+                            </defs>
+
+                            {/* 全局旋转组 (用于模拟翻滚) */}
+                            {/* 旋转中心设为飞机中心 (400, 250) */}
+                            <g transform={`rotate(${physics.rollAngle}, 400, 250)`} style={{transition: 'transform 0.5s ease-out'}}>
+                                
+                                {/* --- 飞机主体 (正前方视角) --- */}
+                                
+                                {/* 尾翼引擎 (2号) */}
+                                <circle cx="400" cy="180" r="25" fill="#e5e7eb" stroke="#333" strokeWidth="2" />
+                                <circle cx="400" cy="180" r="15" fill="#333" />
+
+                                {/* 机身 */}
+                                <ellipse cx="400" cy="250" rx="60" ry="70" fill="#f3f4f6" stroke="#333" strokeWidth="3" />
+                                {/* 驾驶舱窗户 */}
+                                <path d="M370 230 Q400 240 430 230" fill="none" stroke="#333" strokeWidth="3" />
+
+                                {/* --- 右翼 (观众左侧) - 正常侧 --- */}
+                                <g>
+                                    {/* 机翼主体 */}
+                                    <path d="M340 260 L100 280 L100 290 L340 290 Z" fill="#e5e7eb" stroke="#333" strokeWidth="2" />
+                                    {/* 引擎 (3号) */}
+                                    <g transform="translate(180, 300)">
+                                        <circle cx="0" cy="0" r="20" fill="#e5e7eb" stroke="#333" strokeWidth="2" />
+                                        <circle cx="0" cy="0" r="12" fill="#333" />
+                                        <rect x="-5" y="-35" width="10" height="15" fill="#999" />
+                                    </g>
+                                    {/* 缝翼 (始终伸出) */}
+                                    <rect x="110" y="275" width="220" height="8" fill="white" stroke="#28a745" strokeWidth="3" rx="2" />
+                                    
+                                    {/* 气流 (正常) */}
+                                    <path d="M50 250 Q200 240 350 250" fill="none" stroke="#007bff" strokeWidth="2" className="airflow-line" opacity="0.6" />
+                                    <path d="M50 260 Q200 250 350 260" fill="none" stroke="#007bff" strokeWidth="2" className="airflow-line" opacity="0.6" />
+                                    
+                                    {/* 升力矢量 */}
+                                    <Arrow x={220} y={350} rotation={180} color="#28a745" size={physics.rollAngle > 0 ? 2 : 1.5} label="高升力" />
+                                </g>
+
+                                {/* --- 左翼 (观众右侧) - 故障侧 --- */}
+                                <g>
+                                    {/* 机翼主体 */}
+                                    <path d="M460 260 L700 280 L700 290 L460 290 Z" fill="#e5e7eb" stroke="#333" strokeWidth="2" />
+                                    
+                                    {/* 引擎 (1号) - 可脱落 */}
+                                    {!physics.engineLost && (
+                                        <g transform="translate(620, 300)">
+                                            <circle cx="0" cy="0" r="20" fill="#e5e7eb" stroke="#333" strokeWidth="2" />
+                                            <circle cx="0" cy="0" r="12" fill="#333" />
+                                            <rect x="-5" y="-35" width="10" height="15" fill="#999" />
+                                        </g>
+                                    )}
+
+                                    {/* 缝翼 (动态回缩) */}
+                                    {/* 伸出时Y=275, 缩回时Y=265 (贴合机翼), 颜色渐变 */}
+                                    <rect 
+                                        x="470" 
+                                        y={265 + (10 * physics.slatExtension)} 
+                                        width="220" 
+                                        height="8" 
+                                        fill="white" 
+                                        stroke={physics.slatRetracted ? "#dc3545" : "#28a745"} 
+                                        strokeWidth="3" 
+                                        rx="2" 
+                                        style={{transition: 'all 0.3s ease'}}
+                                    />
+
+                                    {/* 气流 (动态: 平滑 -> 湍流) */}
+                                    {!physics.stalled ? (
+                                        <>
+                                            <path d="M750 250 Q600 240 450 250" fill="none" stroke="#007bff" strokeWidth="2" className="airflow-line" opacity="0.6" />
+                                            <path d="M750 260 Q600 250 450 260" fill="none" stroke="#007bff" strokeWidth="2" className="airflow-line" opacity="0.6" />
+                                        </>
+                                    ) : (
+                                        <>
+                                            {/* 湍流乱画 */}
+                                            <path d="M750 250 C700 220 680 280 620 230 S550 270 450 240" fill="none" stroke="#dc3545" strokeWidth="2" className="airflow-line turbulence" />
+                                            <path d="M750 260 C720 280 690 240 640 270 S500 230 460 270" fill="none" stroke="#dc3545" strokeWidth="2" className="airflow-line turbulence" />
+                                        </>
+                                    )}
+
+                                    {/* 升力矢量 (动态: 高升力 -> 丧失) */}
+                                    {!physics.stalled ? (
+                                        <Arrow x={580} y={350} rotation={180} color="#28a745" size={1.5} label="高升力" />
+                                    ) : (
+                                        <Arrow x={580} y={230} rotation={0} color="#dc3545" size={1.8} label="升力丧失/下坠" />
+                                    )}
+                                </g>
+
+                            </g> {/* 结束旋转组 */}
+                            
+                            {/* 翻滚指示箭头 (仅在翻滚时显示) */}
+                            {physics.rollAngle > 5 && (
+                                <path 
+                                    d="M 450 150 Q 550 150 550 250" 
+                                    fill="none" 
+                                    stroke="#dc3545" 
+                                    strokeWidth="5" 
+                                    markerEnd="url(#arrowhead-red)"
+                                    opacity="0.8"
+                                />
+                            )}
+                        </svg>
+
+                        {/* 状态标签 (绝对定位) */}
+                        <div className="absolute top-4 left-4 text-xs font-mono text-gray-400">
+                            VIEW: FRONT-ON (正前方)
+                        </div>
+                    </div>
+
+                    {/* 3. 底部交互控制与仪表盘 */}
+                    <footer className="bg-gray-50 border-t border-gray-200 p-6">
+                        <div className="max-w-6xl mx-auto flex flex-col md:flex-row gap-8 items-end">
+                            
+                            {/* 仪表盘区域 */}
+                            <div className="flex gap-4 min-w-[300px]">
+                                {/* 空速表 */}
+                                <div className="bg-white border rounded-lg p-3 shadow-sm flex flex-col items-center w-32">
+                                    <div className="text-xs text-gray-500 mb-1">空速 (Knots)</div>
+                                    <div className="relative w-20 h-20 rounded-full border-4 border-gray-200 flex items-center justify-center overflow-hidden">
+                                        {/* 红色危险区 < 159 */}
+                                        <div className="absolute w-full h-full rounded-full border-4 border-transparent border-l-sci-red border-b-sci-red transform rotate-45 opacity-30"></div>
+                                        <div 
+                                            className="w-1 h-10 bg-sci-gray origin-bottom absolute bottom-1/2 left-1/2 -ml-0.5 transition-transform duration-300"
+                                            style={{ transform: `rotate(${(physics.speed - 140) * 4 - 90}deg)` }}
+                                        ></div>
+                                        <div className="z-10 font-bold text-lg">{Math.round(physics.speed)}</div>
+                                    </div>
+                                    <div className="text-[10px] mt-1 text-sci-red font-bold">失速线: 159kt</div>
+                                </div>
+
+                                {/* 状态灯 */}
+                                <div className="flex flex-col gap-2 flex-1">
+                                    <div className={`border rounded p-2 text-xs flex items-center justify-between ${physics.slatRetracted ? 'bg-red-50 border-sci-red text-sci-red animate-pulse' : 'bg-green-50 border-sci-green text-sci-green'}`}>
+                                        <span>左缝翼 (Right on screen)</span>
+                                        <span className="font-bold">{physics.slatRetracted ? "非指令缩回" : "正常伸出"}</span>
+                                    </div>
+                                    <div className="border rounded p-2 text-xs flex items-center justify-between bg-green-50 border-sci-green text-sci-green">
+                                        <span>右缝翼 (Left on screen)</span>
+                                        <span className="font-bold">正常伸出</span>
+                                    </div>
+                                    <div className={`border rounded p-2 text-xs flex items-center justify-between ${physics.engineLost ? 'bg-red-50 border-sci-red text-sci-red' : 'bg-green-50 border-sci-green text-sci-green'}`}>
+                                        <span>引擎推力</span>
+                                        <span className="font-bold">{physics.engineLost ? "不对称 (1号脱落)" : "平衡"}</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* 滑块控制器 */}
+                            <div className="flex-1 w-full pb-2">
+                                <div className="flex justify-between text-xs font-bold text-gray-400 mb-2 px-1">
+                                    <span>正常起飞</span>
+                                    <span>引擎脱落</span>
+                                    <span>液压流失/减速</span>
+                                    <span className="text-sci-red">失速触发</span>
+                                    <span className="text-sci-red">翻滚</span>
+                                </div>
+                                <input 
+                                    type="range" 
+                                    min="0" 
+                                    max="100" 
+                                    value={sliderVal} 
+                                    onChange={(e) => setSliderVal(Number(e.target.value))}
+                                    className="w-full h-3 bg-gray-200 rounded-lg appearance-none cursor-pointer slider-thumb"
+                                />
+                                <div className="mt-2 text-center text-sm font-medium text-sci-blue">
+                                    当前阶段：
+                                    {sliderVal <= 20 && "正常爬升"}
+                                    {sliderVal > 20 && sliderVal <= 40 && "突发：1号引擎及挂架脱落"}
+                                    {sliderVal > 40 && sliderVal <= 70 && "左侧液压管路断裂，缝翼缓慢回缩"}
+                                    {sliderVal > 70 && sliderVal <= 90 && "速度低于159节，左翼单侧失速"}
+                                    {sliderVal > 90 && "升力不对称，飞机剧烈左滚"}
+                                </div>
+                            </div>
+                            
+                        </div>
+                    </footer>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
